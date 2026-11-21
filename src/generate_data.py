@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pandas as pd
 import numpy as np
 
@@ -59,5 +61,7 @@ df = pd.DataFrame({
     'churn': churn
 })
 
-df.to_csv('data/raw/customers.csv', index=False)
+output = Path("data/raw/customers.csv")
+output.parent.mkdir(parents=True, exist_ok=True)
+df.to_csv(output, index=False)
 print(f"Generated {N:,} rows. Churn rate: {churn.mean():.2%}")

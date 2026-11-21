@@ -14,7 +14,7 @@ conn.execute("DROP TABLE IF EXISTS customers")
 conn.commit()
 print("Cleared old data.")
 
-for i, chunk in enumerate(pd.read_csv(CSV_PATH, chunksize=CHUNK_SIZE)):
+for i, chunk in enumerate(pd.read_csv(CSV_PATH, chunksize=CHUNK_SIZE, keep_default_na=False)):
     chunk.to_sql('customers', conn, if_exists='append', index=False)
     if i % 5 == 0:
         print(f"Ingested {(i+1)*CHUNK_SIZE:,} rows...")

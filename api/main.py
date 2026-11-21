@@ -1,57 +1,60 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
-import joblib, pandas as pd, numpy as np
+from contextlib import asynccontextmanager
+from pathlib import Path
 
-app = FastAPI(title="DataPulse Churn API")
-artifact = joblib.load("models/churn_model.pkl")
-model = artifact['model']
-model_columns = artifact['columns']
+import joblib
+import pandas as pd
+from fastapi import FastAPI, Request
+from pydantic import BaseModel, Field
+
+from src.preprocessing import ARTIFACT_VERSION
+
+
+MODEL_PATH = Path(__file__).resolve().parents[1] / "models" / "churn_model.pkl"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if not MODEL_PATH.is_file():
+        raise RuntimeError("Model artifact is missing. Run the training commands in the README.")
+    artifact = joblib.load(MODEL_PATH)
+    if artifact.get("version") != ARTIFACT_VERSION:
+        raise RuntimeError("Model artifact uses an older format. Rerun feature export and training.")
+    app.state.artifact = artifact
+    yield
+
+
+app = FastAPI(title="DataPulse Churn API", lifespan=lifespan)
+
 
 class CustomerProfile(BaseModel):
-    tenure_months: int
-    monthly_charges: float
-    total_charges: float
-    num_products: int
-    has_contract: int
-    num_support_calls: int
-    avg_daily_usage_gb: float
-    late_payments: int
-    has_streaming: int
-    has_security: int
-    payment_method: str   # auto/manual/credit_card/bank_transfer
-    internet_service: str # DSL/Fiber/None
-    region: str           # North/South/East/West
-    age_group: str        # 18-25/26-35/36-50/50+
+    tenure_months: int = Field(ge=0)
+    monthly_charges: float = Field(ge=0, allow_inf_nan=False)
+    total_charges: float = Field(allow_inf_nan=False)
+    num_products: int = Field(gt=0)
+    has_contract: int = Field(ge=0, le=1)
+    num_support_calls: int = Field(ge=0)
+    avg_daily_usage_gb: float = Field(ge=0, allow_inf_nan=False)
+    late_payments: int = Field(ge=0)
+    has_streaming: int = Field(ge=0, le=1)
+    has_security: int = Field(ge=0, le=1)
+    payment_method: str
+    internet_service: str
+    region: str
+    age_group: str
+
 
 @app.post("/predict")
-def predict_churn(customer: CustomerProfile):
-    raw = customer.dict()
-
-    # Feature engineering (mirror features.py)
-    raw['charge_per_product'] = raw['monthly_charges'] / raw['num_products']
-    raw['support_call_rate'] = raw['num_support_calls'] / (raw['tenure_months'] + 1)
-    raw['is_high_value'] = int(raw['monthly_charges'] > 75)
-    raw['tenure_bucket'] = int(pd.cut([raw['tenure_months']],
-                               bins=[0,12,24,48,72], labels=[0,1,2,3])[0])
-
-    df = pd.DataFrame([raw])
-    df = pd.get_dummies(df, columns=['payment_method','internet_service','region','age_group'],
-                        drop_first=True)
-
-    # Align with training columns
-    for col in model_columns:
-        if col not in df.columns:
-            df[col] = 0
-    df = df[model_columns]
-
-    prob = float(model.predict_proba(df)[0][1])
-    label = "CHURN" if prob >= 0.5 else "RETAIN"
+def predict_churn(customer: CustomerProfile, request: Request):
+    artifact = request.app.state.artifact
+    features = artifact["preprocessor"].transform(pd.DataFrame([customer.model_dump()]))
+    probability = float(artifact["model"].predict_proba(features)[0, 1])
 
     return {
-        "churn_probability": round(prob, 4),
-        "prediction": label,
-        "risk_tier": "High" if prob > 0.7 else ("Medium" if prob > 0.4 else "Low")
+        "churn_probability": round(probability, 4),
+        "prediction": "CHURN" if probability >= 0.5 else "RETAIN",
+        "risk_tier": "High" if probability > 0.7 else "Medium" if probability > 0.4 else "Low",
     }
+
 
 @app.get("/health")
 def health():

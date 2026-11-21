@@ -5,3 +5,5 @@ models/
 __pycache__/ 
 *.pyc 
 data/features.csv 
+data/training_rows.csv
+.venv/
